@@ -1,5 +1,6 @@
 """Selection must not be acknowledged until every file is safely copied."""
 import errno
+import io
 import os
 from pathlib import Path
 import queue
@@ -87,7 +88,9 @@ class SelectionTests(unittest.TestCase):
         for name in ("鸟.jpg", "鸟.nef"):
             self.assertEqual((self.target / name).read_bytes(),
                              (self.source / name).read_bytes())
-        self.viewer.undo_action()
+        # Printing an emoji or a Unicode filename must not interrupt the group undo.
+        with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stream, patch("sys.stdout", stream):
+            self.viewer.undo_action()
         self.assertEqual(self.viewer.index, 0)
         self.assertEqual(list(self.target.iterdir()), [])
         self.assertEqual(len(list(self.source.iterdir())), 2)

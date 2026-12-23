@@ -1,5 +1,6 @@
 ﻿import os
 import shutil
+import logging
 import tkinter as tk
 from tkinter import messagebox, colorchooser, ttk
 from PIL import Image, ImageTk, ImageOps, ImageFilter
@@ -24,6 +25,8 @@ from image_loader import ImageLoader, read_image, read_for_display, get_monitor_
 from image_render import render_viewport
 from selection_copy import copy_selection, LOW_SPACE_BYTES
 from sound_effects import SoundPlayer, load_sound_path, save_sound_path, validate_wav
+
+logger = logging.getLogger(__name__)
 
 CURRENT_VERSION = "4.0"
 APPLICATION_TITLE = f"🐦 Water-redstart: the chirping viewer v{CURRENT_VERSION}"
@@ -83,7 +86,7 @@ def _decode_image_fast(img_path, size_val):
     try:
         return read_image(img_path, max(1, int(size_val)))
     except Exception as error:
-        print(f"无法读取照片 {img_path}: {error}")
+        logger.warning("无法读取照片 %s: %s", img_path, error)
         return None
 
 
@@ -273,7 +276,7 @@ class ImageViewer:
                 # 发送切换输入法消息
                 ctypes.windll.user32.SendMessageW(hwnd, 0x0050, 0, hkl)
             except Exception as e:
-                print(f"切换输入法失败: {e}")
+                logger.warning("切换输入法失败: %s", e)
 
     def _scan_images(self):
         from collections import defaultdict
@@ -1051,7 +1054,7 @@ class ImageViewer:
                 if hasattr(self, 'config_file') and os.path.exists(self.config_file):
                     os.remove(self.config_file)
             except Exception as e:
-                print(f"配置文件删除失败: {e}")
+                logger.warning("配置文件删除失败: %s", e)
                 
             exe_path = os.path.abspath(sys.argv[0])
             exe_dir = os.path.dirname(exe_path)
@@ -1154,7 +1157,7 @@ class ImageViewer:
                 self._deferred_image_error = result
             elif (not self._selection_in_progress()
                   and getattr(self, '_auto_skip_decode_error', True)):
-                print(f"无法打开图片 {self.images[self.index]}: {error}")
+                logger.warning("无法打开图片 %s: %s", self.images[self.index], error)
                 self.index += 1
                 if self.index < len(self.images):
                     self.load_image()
@@ -1179,7 +1182,7 @@ class ImageViewer:
                 self.root.title(self.root.title().replace(' | 高清细节加载中…', ''))
                 self._schedule_render()
             elif error:
-                print(f'细节加载失败: {error}')
+                logger.warning("细节加载失败: %s", error)
                 self.root.title(self.root.title().replace('高清细节加载中…', '高清读取失败，保留预览'))
         self.root.after(8, self._poll_image_loader)
         if getattr(self, '_zoom_events', None):
@@ -1311,7 +1314,7 @@ class ImageViewer:
                                 # 安全脱离：延迟 200ms 执行加载，防止底层的拖拽窗体消息还没结束就被后续加载流程销毁了UI导致内存越界闪退
                                 self.root.after(200, self.open_folder, path_to_open)
                         except Exception as e:
-                            print(f"拖拽处理异常: {e}")
+                            logger.warning("拖拽处理异常: %s", e)
                 windnd.hook_dropfiles(self.root, func=on_drop)
         except Exception as e:
             nest_canvas.itemconfig(lbl_drag_id, text="✨ 拖拽功能缺失 ✨\n(请点击鸟巢手动选择文件夹)")
@@ -1756,7 +1759,7 @@ class ImageViewer:
                 self.root.bell()
             else:
                 self.root.bell()
-                print("暂不支持当前操作系统的直接剪贴板图片功能。")
+                logger.warning("暂不支持当前操作系统的直接剪贴板图片功能。")
                 return
             
             # 使用临时文本提示 UI
@@ -1764,7 +1767,7 @@ class ImageViewer:
             self.top_info_label.config(text=f"✅ 成功：{self.images[self.index]} 已复制到系统剪贴板！")
             self.root.after(1500, self.update_title)  # 1.5秒后恢复标题
             
-            print(f"📋 成功将 {self.images[self.index]} 复制到剪贴板。")
+            logger.info("📋 成功将 %s 复制到剪贴板。", self.images[self.index])
         except Exception as e:
             messagebox.showerror("哎呀", f"图片复制到剪贴板失败:\n{e}")
 
@@ -1997,7 +2000,7 @@ class ImageViewer:
                             except:
                                 pass
                 except Exception as e:
-                    print(f"rawpy读取RAW信息失败: {e}")
+                    logger.warning("rawpy读取RAW信息失败: %s", e)
         
         # 格式判定
         raw_exts = ('.arw', '.sr2', '.srf', '.crw', '.cr2', '.cr3', '.nef', '.nrw', '.dng', '.orf', '.rw2', '.raf', '.pef')
@@ -2161,11 +2164,13 @@ class ImageViewer:
                 
             for dst in dst_list:
                 try:
-                    if os.path.exists(dst):
-                        os.remove(dst)
-                        print(f"⏪ 撤销捕捉: 放飞了小鸟 {os.path.basename(dst)}")
-                except Exception as e:
-                    print(f"撤销删除失败: {e}")
+                    if not os.path.exists(dst):
+                        continue
+                    os.remove(dst)
+                except OSError as e:
+                    logger.warning("撤销删除失败: %s", e)
+                else:
+                    logger.info("⏪ 撤销捕捉: 放飞了小鸟 %s", os.path.basename(dst))
                 
         self.load_image()
 
