@@ -91,6 +91,63 @@ class ZoomTests(unittest.TestCase):
         self.assertEqual(ImageViewer._decode_touchpad_delta(65535), (0, -1))
         self.assertEqual(ImageViewer._decode_touchpad_delta(65536), (1, 0))
 
+    def test_mac_scroll_and_pinch_are_queued_and_anchored_to_canvas(self):
+        viewer = self.make_viewer("aqua")
+        canvas = viewer.canvas = mock.Mock()
+        canvas.winfo_width.return_value = 1000
+        canvas.winfo_height.return_value = 800
+        canvas.grab_current.return_value = None
+        canvas.winfo_containing.return_value = canvas
+        canvas.winfo_rootx.return_value = 100
+        canvas.winfo_rooty.return_value = 150
+        appkit = mock.Mock(NSEventMaskScrollWheel=1, NSEventMaskMagnify=2, NSEventTypeMagnify=30)
+        appkit.NSScreen.screens.return_value = [mock.Mock()]
+        appkit.NSScreen.screens()[0].frame().size.height = 1000
+        with mock.patch.dict(sys.modules, AppKit=appkit), mock.patch.object(sys, "platform", "darwin"):
+            viewer._bind_canvas_zoom()
+        register = appkit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_
+        mask, handle = register.call_args.args
+        self.assertEqual(mask, 3)
+        canvas.bind.assert_called_once_with("<Destroy>", mock.ANY, add="+")
+        destroy = canvas.bind.call_args.args[1]
+        canvas.reset_mock()
+        event = mock.Mock()
+        event.window().convertPointToScreen_.return_value = SimpleNamespace(x=850, y=650)
+        event.type.return_value = 22
+        event.hasPreciseScrollingDeltas.return_value = True
+        event.scrollingDeltaY.return_value = 10
+        self.assertIs(handle(event), event)
+        self.assertFalse(canvas.mock_calls, 'AppKit callback must not re-enter Tk')
+        self.assertEqual(viewer.display_calls, 0)
+        viewer._apply_zoom_events()
+        self.assertAlmostEqual(viewer.current_scale, 1.1)
+        event.type.return_value = 30
+        for delta, scale in [(0.25, 1.375), (-0.2, 1.1)]:
+            event.magnification.return_value = delta
+            handle(event)
+            viewer._apply_zoom_events()
+            self.assertAlmostEqual(viewer.current_scale, scale)
+            self.assert_cursor_anchor_is_stable(viewer, SimpleNamespace(x=750, y=200), (750, 200))
+
+        canvas.winfo_containing.return_value = None
+        handle(event)
+        viewer._apply_zoom_events()
+        canvas.winfo_containing.return_value = canvas
+        canvas.grab_current.return_value = mock.Mock()
+        handle(event)
+        viewer._apply_zoom_events()
+        self.assertEqual(viewer.display_calls, 3)
+        destroy(None)
+        appkit.NSEvent.removeMonitor_.assert_called_once_with(register.return_value)
+
+    def test_mac_uses_tk_wheel_when_appkit_is_unavailable(self):
+        viewer = self.make_viewer("aqua")
+        viewer.canvas = mock.Mock()
+        with mock.patch.dict(sys.modules, AppKit=None), mock.patch.object(sys, "platform", "darwin"):
+            viewer._bind_canvas_zoom()
+        viewer.canvas.bind.assert_any_call("<MouseWheel>", viewer.on_mouse_wheel)
+        viewer.canvas.bind.assert_any_call("<TouchpadScroll>", viewer.on_touchpad_scroll)
+
 
 if __name__ == "__main__":
     unittest.main()

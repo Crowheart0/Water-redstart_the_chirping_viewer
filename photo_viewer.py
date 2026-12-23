@@ -201,15 +201,8 @@ class ImageViewer:
         self.canvas = tk.Canvas(self.img_frame, bg='#FFFFFF', relief=tk.GROOVE, bd=2)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         
-        self.canvas.bind("<MouseWheel>", self.on_mouse_wheel)
-        # Tk 9 在 macOS/Windows 上会为触控板和 Magic Mouse 发送高精度滚动事件。
-        try:
-            self.canvas.bind("<TouchpadScroll>", self.on_touchpad_scroll)
-        except tk.TclError:
-            # Tk 8.6 不支持该事件，继续使用 MouseWheel。
-            pass
-        self.canvas.bind("<Button-4>", self.on_mouse_wheel_up)
-        self.canvas.bind("<Button-5>", self.on_mouse_wheel_down)
+        self._zoom_events = None
+        self._bind_canvas_zoom()
         self.canvas.bind("<ButtonPress-1>", self.on_button_press)
         self.canvas.bind("<B1-Motion>", self.on_mouse_drag)
 
@@ -1189,6 +1182,8 @@ class ImageViewer:
                 print(f'细节加载失败: {error}')
                 self.root.title(self.root.title().replace('高清细节加载中…', '高清读取失败，保留预览'))
         self.root.after(8, self._poll_image_loader)
+        if getattr(self, '_zoom_events', None):
+            self._apply_zoom_events()
 
 
     def _show_loaded_image(self, image):
@@ -1354,6 +1349,8 @@ class ImageViewer:
             self.root.after_cancel(self._render_job)
             self._render_job = None
 
+        if self._zoom_events:
+            self._zoom_events.clear()
         neighbors = self._preload_neighbors()
         self.image_loader.decoder = partial(read_for_display, raw_mode=self.raw_mode.get(),
                                             monitor_profile=self.monitor_profile)
@@ -1372,6 +1369,39 @@ class ImageViewer:
             self.canvas.create_text(self.canvas.winfo_width() // 2,
                                     self.canvas.winfo_height() // 2,
                                     text='正在加载照片…', fill='#555555')
+
+    def _bind_canvas_zoom(self):
+        if sys.platform == 'darwin' and self.root.tk.call('tk', 'windowingsystem') == 'aqua':
+            from macos_gestures import monitor_zoom
+            # Tk may already have queued a wheel event before AppKit dispatch.
+            # Use a single input path so each gesture zooms exactly once.
+            self._zoom_events = monitor_zoom(self.canvas)
+            if self._zoom_events is not None:
+                return
+
+        self.canvas.bind("<MouseWheel>", self.on_mouse_wheel)
+        # Tk 9 在 macOS/Windows 上会为触控板和 Magic Mouse 发送高精度滚动事件。
+        try:
+            self.canvas.bind("<TouchpadScroll>", self.on_touchpad_scroll)
+        except tk.TclError:
+            # Tk 8.6 不支持该事件，继续使用 MouseWheel。
+            pass
+        self.canvas.bind("<Button-4>", self.on_mouse_wheel_up)
+        self.canvas.bind("<Button-5>", self.on_mouse_wheel_down)
+
+    def _apply_zoom_events(self):
+        canvas = self.canvas
+        try:
+            if self.current_img_obj is None or canvas.grab_current() is not None:
+                self._zoom_events.clear()
+                return
+            while self._zoom_events:
+                x, y, steps = self._zoom_events.popleft()
+                if canvas.winfo_containing(x, y) is canvas:
+                    self._zoom_at_cursor(x - canvas.winfo_rootx(), y - canvas.winfo_rooty(), steps)
+        except KeyError:
+            # Tk menus and dialogs may own widgets with no tkinter counterpart.
+            self._zoom_events.clear()
 
     @staticmethod
     def _decode_touchpad_delta(packed_delta):
