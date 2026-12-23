@@ -1,4 +1,5 @@
 """Nested native folder dialogs must not race the initial-folder timer."""
+import io
 import unittest
 from unittest.mock import Mock, patch
 
@@ -65,7 +66,9 @@ class FolderStartupTests(unittest.TestCase):
         self.assertEqual(viewer.index, 0)
         viewer.load_image.assert_not_called()
         viewer.destination_dialog = None
-        viewer._poll_image_loader()
+        # Redirected stdout on Windows may not support Chinese diagnostics.
+        with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stream, patch("sys.stdout", stream):
+            viewer._poll_image_loader()
         self.assertEqual(viewer.index, 1, "deferred decode failure must not be lost")
         viewer.load_image.assert_called_once()
 

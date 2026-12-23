@@ -96,6 +96,47 @@ class DecodeTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def wait_idle(self, loader):
+        with loader.condition:
+            self.assertTrue(loader.condition.wait_for(
+                lambda: not (loader.in_flight or loader.pending or loader.prefetch), timeout=3))
+            self.assertLessEqual(loader.cache_bytes, loader.budget)
+
+    def test_prefetch_keeps_moving_when_cache_fills(self):
+        # Three previews fit in 96 MiB, either exactly or with some space left.
+        for height in (4096, 3840):
+            with self.subTest(height=height):
+                calls = []
+                def decode(path, quality):
+                    calls.append(os.path.basename(path))
+                    return SimpleNamespace(width=2048, height=height, info={})
+
+                loader = ImageLoader(decode)
+                self.addCleanup(loader.close)
+                for i in range(10):
+                    _, hit = loader.request(str(i), 1600, [str(i+1), str(i+2)], low_memory=True)
+                    if i:
+                        self.assertIsNotNone(hit, f'cache miss on frame {i}')
+                    self.wait_idle(loader)
+                self.assertEqual(calls, [str(i) for i in range(12)])
+
+    def test_slow_next_preview_outranks_distant_previews(self):
+        release = threading.Event()
+        def decode(path, quality):
+            if os.path.basename(path) == 'next':
+                release.wait(3)
+            return SimpleNamespace(width=2048, height=4096, info={})
+
+        loader = ImageLoader(decode, workers=3)
+        self.addCleanup(loader.close)
+        self.addCleanup(release.set)
+        loader.request('current', 1600, ['next', 'near', 'far'], low_memory=True)
+        with loader.condition:
+            self.assertTrue(loader.condition.wait_for(lambda: len(loader.cache) == 3, timeout=2))
+        release.set()
+        self.wait_idle(loader)
+        self.assertEqual({os.path.basename(p) for p, _ in loader.cache}, {'current', 'next', 'near'})
+
     def wait_result(self, loader):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:

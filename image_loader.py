@@ -215,6 +215,7 @@ class ImageLoader:
         self.request_id = 0
         self.pending = None
         self.prefetch = deque()
+        self._priority = {}
         self.result = None
         self.closed = False
         self.in_flight = set()
@@ -235,6 +236,7 @@ class ImageLoader:
             self.generation += 1
             self.pending = self.result = None
             self.prefetch.clear()
+            self._priority.clear()
             self.cache.clear()
             self.cache_bytes = 0
 
@@ -245,8 +247,11 @@ class ImageLoader:
             token = self.request_id
             self.result = None
             self.budget = (96 if low_memory else 256) * 1024 * 1024
+            self._priority = {key: 0}
+            for path in neighbors:
+                self._priority.setdefault((os.path.abspath(path), quality), len(self._priority))
             self._trim()
-            self.prefetch = deque((os.path.abspath(p), quality) for p in neighbors)
+            self.prefetch = deque(k for k in self._priority if k != key and k not in self.cache)
             image = self.cache.get(key)
             if image is not None:
                 self.cache.move_to_end(key)
@@ -267,13 +272,18 @@ class ImageLoader:
             self.cache.clear()
             self.cache_bytes = 0
             self.prefetch.clear()
+            self._priority.clear()
             self.pending = self.result = None
             self.condition.notify_all()
 
-    def _trim(self, required=0):
-        while self.cache and self.cache_bytes + required > self.budget:
-            _, image = self.cache.popitem(last=False)
-            self.cache_bytes -= self._bytes(image)
+    def _trim(self):
+        while self.cache_bytes > self.budget:
+            # Evict LRU history first. Within the window the request order
+            # matters, even if a distant preview finished decoding first.
+            victim = next((k for k in self.cache if k not in self._priority), None)
+            if victim is None:
+                victim = max(self.cache, key=self._priority.get)
+            self.cache_bytes -= self._bytes(self.cache.pop(victim))
 
     def _run(self):
         while True:
@@ -287,9 +297,6 @@ class ImageLoader:
                     elif self.prefetch:
                         key, token, generation = self.prefetch.popleft(), None, self.generation
                         if key in self.cache or (generation, key) in self.in_flight:
-                            continue
-                        if self.cache_bytes >= self.budget:
-                            self.prefetch.clear()
                             continue
                     else:
                         self.condition.wait()
@@ -313,20 +320,11 @@ class ImageLoader:
                 if self.pending is not None and self.pending[0] == key:
                     _, token, _ = self.pending
                     self.pending = None
-                if image is not None:
+                if image is not None and key in self._priority:
                     size = self._bytes(image)
                     if size <= self.budget:
-                        if token is not None:
-                            self._trim(size)
-                        if self.cache_bytes + size <= self.budget:
-                            old = self.cache.pop(key, None)
-                            if old is not None:
-                                self.cache_bytes -= self._bytes(old)
-                            self.cache[key] = image
-                            self.cache_bytes += size
-                        else:
-                            self.prefetch.clear()
-                    else:
-                        self.prefetch.clear()
+                        self.cache[key] = image
+                        self.cache_bytes += size
+                        self._trim()
                 if token == self.request_id:
                     self.result = (token, image, error)
